@@ -1,288 +1,225 @@
 #!/usr/bin/env node
 
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { writeFile, mkdir } from 'fs/promises';
+import { join } from 'path';
 
 const BASE_URL = 'https://gamma-api.polymarket.com';
-const MIN_PROBABILITY = 0.90;
-const MAX_DAYS_TO_EXPIRY = 7;
-const MIN_VOLUME = 1000;
-const OUTPUT_DIR = path.join(__dirname, 'output');
+const OUTPUT_DIR = './output';
+const MIN_VOLUME = 500;
+const MIN_PROBABILITY = 0.85;
+const MAX_DAYS_TO_EXPIRATION = 14;
 
-/**
- * Fetch all active markets from Polymarket Gamma API
- * @param {number} limit - Results per page
- * @returns {Promise<Array>} All active markets
- */
-async function fetchAllMarkets(limit = 100) {
-  const markets = [];
-  let offset = 0;
-  let hasMore = true;
+// Category detection
+const CATEGORIES = {
+  politics: /election|president|congress|senate|governor|vote|political|democrat|republican|biden|trump/i,
+  sports: /nfl|nba|nhl|mlb|soccer|football|basketball|sports|game|match|championship|super bowl/i,
+  crypto: /bitcoin|ethereum|crypto|btc|eth|blockchain|defi|nft/i,
+};
 
-  console.log('Fetching markets from Polymarket...');
-
-  while (hasMore) {
-    const url = `${BASE_URL}/markets?limit=${limit}&offset=${offset}&active=true&closed=false`;
-    
-    try {
-      const response = await fetch(url);
-      
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-      
-      const batch = await response.json();
-      
-      if (!Array.isArray(batch) || batch.length === 0) {
-        hasMore = false;
-      } else {
-        markets.push(...batch);
-        offset += limit;
-        console.log(`  Fetched ${markets.length} markets so far...`);
-        
-        // If we got fewer results than the limit, we've reached the end
-        if (batch.length < limit) {
-          hasMore = false;
-        }
-      }
-    } catch (error) {
-      console.error(`Error fetching markets at offset ${offset}:`, error.message);
-      hasMore = false;
-    }
-  }
-
-  console.log(`Total markets fetched: ${markets.length}\n`);
-  return markets;
-}
-
-/**
- * Categorize market based on question text
- * @param {string} question - Market question
- * @returns {string} Category
- */
 function categorizeMarket(question) {
-  const q = question.toLowerCase();
-  
-  if (q.includes('trump') || q.includes('biden') || q.includes('election') || 
-      q.includes('senate') || q.includes('congress') || q.includes('president')) {
-    return 'politics';
+  for (const [category, regex] of Object.entries(CATEGORIES)) {
+    if (regex.test(question)) return category;
   }
-  if (q.includes('nfl') || q.includes('nba') || q.includes('mlb') || 
-      q.includes('soccer') || q.includes('super bowl') || q.includes('championship')) {
-    return 'sports';
-  }
-  if (q.includes('bitcoin') || q.includes('btc') || q.includes('ethereum') || 
-      q.includes('eth') || q.includes('crypto')) {
-    return 'crypto';
-  }
-  
   return 'other';
 }
 
-/**
- * Calculate days until expiration
- * @param {string} endDate - ISO date string
- * @returns {number} Days until expiration
- */
-function getDaysToExpiry(endDate) {
-  const now = new Date();
-  const end = new Date(endDate);
-  const diffMs = end - now;
-  return diffMs / (1000 * 60 * 60 * 24);
+async function fetchMarkets(limit = 100, offset = 0) {
+  const url = `${BASE_URL}/markets?limit=${limit}&offset=${offset}&active=true&closed=false`;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`API error: ${response.status}`);
+  return response.json();
 }
 
-/**
- * Calculate effective yield
- * @param {number} price - Current price (0-1)
- * @returns {number} Yield as decimal
- */
-function calculateYield(price) {
-  if (price >= 1 || price <= 0) return 0;
-  return (1 - price) / price;
-}
+async function getAllActiveMarkets() {
+  const allMarkets = [];
+  let offset = 0;
+  const limit = 100;
 
-/**
- * Calculate annualized yield
- * @param {number} effectiveYield - Yield as decimal
- * @param {number} daysToExpiry - Days until expiration
- * @returns {number} Annualized yield as decimal
- */
-function calculateAnnualizedYield(effectiveYield, daysToExpiry) {
-  if (daysToExpiry <= 0) return 0;
-  return effectiveYield * (365 / daysToExpiry);
-}
-
-/**
- * Process markets and find high-probability opportunities
- * @param {Array} markets - All markets
- * @returns {Array} Filtered and ranked opportunities
- */
-function findOpportunities(markets) {
-  const opportunities = [];
-
-  for (const market of markets) {
-    // Skip markets without required data
-    if (!market.endDate || !market.outcomePrices || !market.outcomes) {
-      continue;
-    }
-
-    // Check volume filter
-    const volume = parseFloat(market.volume || 0);
-    if (volume < MIN_VOLUME) {
-      continue;
-    }
-
-    // Check expiration filter
-    const daysToExpiry = getDaysToExpiry(market.endDate);
-    if (daysToExpiry < 0 || daysToExpiry > MAX_DAYS_TO_EXPIRY) {
-      continue;
-    }
-
-    // Check each outcome
-    const prices = market.outcomePrices.split(',').map(p => parseFloat(p));
-    const outcomes = market.outcomes.split(',');
-
-    for (let i = 0; i < prices.length; i++) {
-      const price = prices[i];
-      const outcome = outcomes[i];
-
-      // Check if probability meets threshold
-      if (price >= MIN_PROBABILITY) {
-        const effectiveYield = calculateYield(price);
-        const annualizedYield = calculateAnnualizedYield(effectiveYield, daysToExpiry);
-
-        opportunities.push({
-          question: market.question,
-          outcome: outcome,
-          price: price,
-          effectiveYield: effectiveYield,
-          effectiveYieldPercent: (effectiveYield * 100).toFixed(2),
-          annualizedYield: annualizedYield,
-          annualizedYieldPercent: (annualizedYield * 100).toFixed(2),
-          daysToExpiry: daysToExpiry.toFixed(2),
-          volume: volume.toFixed(2),
-          liquidity: market.liquidity ? parseFloat(market.liquidity).toFixed(2) : 'N/A',
-          category: categorizeMarket(market.question),
-          endDate: market.endDate,
-          marketId: market.id || market.condition_id
-        });
-      }
-    }
+  while (true) {
+    const markets = await fetchMarkets(limit, offset);
+    if (!markets || markets.length === 0) break;
+    
+    allMarkets.push(...markets);
+    console.log(`Fetched ${allMarkets.length} markets...`);
+    
+    if (markets.length < limit) break;
+    offset += limit;
   }
 
-  // Sort by effective yield (highest first)
-  opportunities.sort((a, b) => b.effectiveYield - a.effectiveYield);
+  return allMarkets;
+}
+
+function calculateYield(price) {
+  // Buying at price, resolving at $1.00
+  return ((1.0 - price) / price) * 100;
+}
+
+function calculateAnnualizedYield(yield_pct, daysToExpiration) {
+  if (daysToExpiration <= 0) return 0;
+  return (yield_pct * 365) / daysToExpiration;
+}
+
+function getDaysUntilExpiration(endDate) {
+  const end = new Date(endDate);
+  const now = new Date();
+  const diffMs = end - now;
+  return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+}
+
+function analyzeMarket(market) {
+  const opportunities = [];
+  
+  // Check if market has required fields
+  if (!market.endDate || !market.outcomePrices || !market.outcomes) {
+    return opportunities;
+  }
+
+  const daysToExpiration = getDaysUntilExpiration(market.endDate);
+  
+  // Filter by expiration window
+  if (daysToExpiration < 0 || daysToExpiration > MAX_DAYS_TO_EXPIRATION) {
+    return opportunities;
+  }
+
+  // Filter by volume
+  const volume = parseFloat(market.volume || 0);
+  if (volume < MIN_VOLUME) {
+    return opportunities;
+  }
+
+  // Parse outcomes and prices (they're JSON strings)
+  let outcomes, outcomePrices;
+  try {
+    outcomes = typeof market.outcomes === 'string' ? JSON.parse(market.outcomes) : market.outcomes;
+    outcomePrices = typeof market.outcomePrices === 'string' ? JSON.parse(market.outcomePrices) : market.outcomePrices;
+  } catch (e) {
+    return opportunities;
+  }
+
+  if (!Array.isArray(outcomes) || !Array.isArray(outcomePrices)) {
+    return opportunities;
+  }
+
+  // Analyze each outcome
+  outcomes.forEach((outcome, idx) => {
+    const price = parseFloat(outcomePrices[idx]);
+    
+    // High probability = high price (>= 0.90)
+    if (price >= MIN_PROBABILITY) {
+      const yieldPct = calculateYield(price);
+      const annualizedYield = calculateAnnualizedYield(yieldPct, daysToExpiration);
+      
+      opportunities.push({
+        marketId: market.conditionId || market.id,
+        question: market.question,
+        outcome: outcome,
+        side: 'YES',
+        buyPrice: price,
+        probability: price,
+        yieldPct: yieldPct,
+        annualizedYield: annualizedYield,
+        daysToExpiration: daysToExpiration,
+        expirationDate: market.endDate,
+        volume: volume,
+        liquidity: parseFloat(market.liquidity || 0),
+        category: categorizeMarket(market.question),
+      });
+    }
+  });
 
   return opportunities;
 }
 
-/**
- * Generate markdown summary
- * @param {Array} opportunities - Ranked opportunities
- * @returns {string} Markdown content
- */
-function generateMarkdownSummary(opportunities) {
-  const timestamp = new Date().toISOString();
+async function scanMarkets() {
+  console.log('Fetching active markets from Polymarket...');
+  const markets = await getAllActiveMarkets();
+  console.log(`Total active markets: ${markets.length}`);
+
+  console.log('Analyzing for high-probability opportunities...');
+  const allOpportunities = [];
   
-  let md = `# Polymarket High-Probability Scanner Results\n\n`;
-  md += `**Generated:** ${timestamp}\n\n`;
-  md += `**Total Opportunities Found:** ${opportunities.length}\n\n`;
-  md += `---\n\n`;
+  for (const market of markets) {
+    const opportunities = analyzeMarket(market);
+    allOpportunities.push(...opportunities);
+  }
+
+  // Sort by yield (descending)
+  allOpportunities.sort((a, b) => b.yieldPct - a.yieldPct);
+
+  console.log(`Found ${allOpportunities.length} opportunities\n`);
+
+  return allOpportunities;
+}
+
+function generateMarkdown(opportunities) {
+  let md = '# Polymarket High-Probability Opportunities\n\n';
+  md += `Generated: ${new Date().toISOString()}\n\n`;
+  md += `Total opportunities found: ${opportunities.length}\n\n`;
 
   if (opportunities.length === 0) {
-    md += `No opportunities found matching criteria:\n`;
-    md += `- Minimum probability: ${MIN_PROBABILITY * 100}%\n`;
-    md += `- Maximum days to expiry: ${MAX_DAYS_TO_EXPIRY}\n`;
-    md += `- Minimum volume: $${MIN_VOLUME}\n`;
+    md += 'No opportunities matching criteria.\n';
     return md;
   }
 
-  md += `## Top Opportunities\n\n`;
-
-  opportunities.slice(0, 20).forEach((opp, index) => {
-    md += `### ${index + 1}. ${opp.question}\n\n`;
+  md += '## Top Opportunities\n\n';
+  
+  opportunities.slice(0, 20).forEach((opp, idx) => {
+    md += `### ${idx + 1}. ${opp.question}\n\n`;
     md += `- **Outcome:** ${opp.outcome}\n`;
-    md += `- **Price:** $${opp.price.toFixed(4)}\n`;
-    md += `- **Effective Yield:** ${opp.effectiveYieldPercent}%\n`;
-    md += `- **Annualized Yield:** ${opp.annualizedYieldPercent}%\n`;
-    md += `- **Days to Expiry:** ${opp.daysToExpiry}\n`;
-    md += `- **Volume:** $${opp.volume}\n`;
+    md += `- **Buy Price:** $${opp.buyPrice.toFixed(3)}\n`;
+    md += `- **Probability:** ${(opp.probability * 100).toFixed(1)}%\n`;
+    md += `- **Yield:** ${opp.yieldPct.toFixed(2)}%\n`;
+    md += `- **Annualized Yield:** ${opp.annualizedYield.toFixed(2)}%\n`;
+    md += `- **Days to Expiration:** ${opp.daysToExpiration}\n`;
+    md += `- **Volume:** $${opp.volume.toLocaleString()}\n`;
     md += `- **Category:** ${opp.category}\n`;
-    md += `- **Expires:** ${new Date(opp.endDate).toLocaleString()}\n\n`;
+    md += `\n`;
   });
 
-  md += `---\n\n`;
-  md += `## Summary by Category\n\n`;
-
+  // Summary by category
+  md += '## Summary by Category\n\n';
   const byCategory = {};
   opportunities.forEach(opp => {
-    if (!byCategory[opp.category]) {
-      byCategory[opp.category] = [];
-    }
+    if (!byCategory[opp.category]) byCategory[opp.category] = [];
     byCategory[opp.category].push(opp);
   });
 
-  Object.keys(byCategory).forEach(category => {
-    const opps = byCategory[category];
-    const avgYield = opps.reduce((sum, o) => sum + o.effectiveYield, 0) / opps.length;
-    md += `- **${category}:** ${opps.length} opportunities, avg yield ${(avgYield * 100).toFixed(2)}%\n`;
-  });
+  for (const [category, opps] of Object.entries(byCategory)) {
+    const avgYield = opps.reduce((sum, o) => sum + o.yieldPct, 0) / opps.length;
+    md += `- **${category}**: ${opps.length} opportunities, avg yield ${avgYield.toFixed(2)}%\n`;
+  }
 
   return md;
 }
 
-/**
- * Main execution
- */
 async function main() {
-  console.log('Polymarket High-Probability Scanner\n');
-  console.log('Configuration:');
-  console.log(`  Min Probability: ${MIN_PROBABILITY * 100}%`);
-  console.log(`  Max Days to Expiry: ${MAX_DAYS_TO_EXPIRY}`);
-  console.log(`  Min Volume: $${MIN_VOLUME}\n`);
-
   try {
-    // Fetch markets
-    const markets = await fetchAllMarkets();
+    // Create output directory
+    await mkdir(OUTPUT_DIR, { recursive: true });
 
-    // Find opportunities
-    console.log('Analyzing markets...');
-    const opportunities = findOpportunities(markets);
-    console.log(`Found ${opportunities.length} opportunities\n`);
-
-    // Ensure output directory exists
-    if (!fs.existsSync(OUTPUT_DIR)) {
-      fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-    }
+    // Scan markets
+    const opportunities = await scanMarkets();
 
     // Save JSON
-    const jsonPath = path.join(OUTPUT_DIR, 'opportunities.json');
-    fs.writeFileSync(jsonPath, JSON.stringify(opportunities, null, 2));
+    const jsonPath = join(OUTPUT_DIR, 'opportunities.json');
+    await writeFile(jsonPath, JSON.stringify(opportunities, null, 2));
     console.log(`✓ Saved JSON to ${jsonPath}`);
 
     // Save markdown
-    const markdown = generateMarkdownSummary(opportunities);
-    const mdPath = path.join(OUTPUT_DIR, 'summary.md');
-    fs.writeFileSync(mdPath, markdown);
-    console.log(`✓ Saved summary to ${mdPath}`);
+    const markdown = generateMarkdown(opportunities);
+    const mdPath = join(OUTPUT_DIR, 'opportunities.md');
+    await writeFile(mdPath, markdown);
+    console.log(`✓ Saved markdown to ${mdPath}`);
 
-    // Print top 5 to console
+    // Print summary
+    console.log('\n=== Summary ===');
+    console.log(`Total opportunities: ${opportunities.length}`);
     if (opportunities.length > 0) {
-      console.log('\n=== Top 5 Opportunities ===\n');
-      opportunities.slice(0, 5).forEach((opp, i) => {
-        console.log(`${i + 1}. ${opp.question}`);
-        console.log(`   ${opp.outcome} @ $${opp.price.toFixed(4)} → ${opp.effectiveYieldPercent}% yield`);
-        console.log(`   ${opp.daysToExpiry} days | ${opp.category}\n`);
-      });
+      console.log(`Best yield: ${opportunities[0].yieldPct.toFixed(2)}% (${opportunities[0].question})`);
     }
 
-    console.log('Done!');
   } catch (error) {
-    console.error('Fatal error:', error);
+    console.error('Error:', error.message);
     process.exit(1);
   }
 }
