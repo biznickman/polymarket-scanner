@@ -1,0 +1,16 @@
+{
+  "name": "polymarket-scanner",
+  "version": "1.0.0",
+  "description": "Scan Polymarket for high-probability trades near expiration",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "keywords": ["polymarket", "yield", "scanner"],
+  "author": "",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
