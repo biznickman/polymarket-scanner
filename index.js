@@ -5,9 +5,10 @@ import { join } from 'path';
 
 const BASE_URL = 'https://gamma-api.polymarket.com';
 const OUTPUT_DIR = './output';
-const MIN_VOLUME = 500;
-const MIN_PROBABILITY = 0.85;
-const MAX_DAYS_TO_EXPIRATION = 14;
+// Configurable via CLI args: node index.js [minProb] [maxDays] [minVol]
+const MIN_VOLUME = parseFloat(process.argv[4]) || 1000;
+const MIN_PROBABILITY = parseFloat(process.argv[2]) || 0.90;
+const MAX_DAYS_TO_EXPIRATION = parseInt(process.argv[3]) || 14;
 
 // Category detection
 const CATEGORIES = {
